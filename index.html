@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MickkyStore | Product Photo Review</title>
+<style>
+:root{color-scheme:light;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#f5f5f3;color:#171717}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid #e5e5e5;padding:18px 22px;z-index:2}
+h1{font-size:20px;margin:0 0 5px}p{margin:0;color:#666;font-size:13px}
+main{max-width:1400px;margin:auto;padding:20px}
+#status{padding:14px;background:#fff;border:1px solid #e5e5e5;border-radius:10px;margin-bottom:18px;font-size:14px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+figure{margin:0;background:#fff;border:1px solid #e5e5e5;border-radius:10px;overflow:hidden}
+figure img{width:100%;height:190px;object-fit:contain;background:#eee;display:block}
+figcaption{padding:9px 10px;font-size:12px;overflow-wrap:anywhere}
+.num{font-weight:700;color:#987500;margin-right:6px}
+small{display:block;color:#888;margin-top:4px}
+</style>
+</head>
+<body>
+<header><h1>MickkyStore Product Photo Review</h1><p>Temporary visual index of the 96 photos stored in Supabase. No store data is changed.</p></header>
+<main><div id="status">Loading images from the public Supabase bucket…</div><section id="grid"></section></main>
+<script>
+const project = "https://zcwrfianqnjpxhvjfgcc.supabase.co";
+const bucket = "whatsapp-media";
+const key = "sb_publishable_UbaW-88NupQVbPMDmf8imA_wT6acgbz";
+const statusEl = document.getElementById("status");
+const grid = document.getElementById("grid");
+(async()=>{
+ try{
+  const res=await fetch(project+"/storage/v1/object/list/"+bucket,{
+   method:"POST",
+   headers:{"Content-Type":"application/json","apikey":key,"Authorization":"Bearer "+key},
+   body:JSON.stringify({prefix:"",limit:200,offset:0,sortBy:{column:"name",order:"asc"}})
+  });
+  if(!res.ok) throw new Error("Supabase returned "+res.status+". The bucket may allow public downloads but not public file listing.");
+  const files=await res.json();
+  const imgs=files.filter(f=>/\.(jpe?g|png|webp)$/i.test(f.name||""));
+  if(!imgs.length) throw new Error("No image files were returned by the bucket listing.");
+  statusEl.textContent=imgs.length+" images loaded. Scroll through and inspect the numbered photos.";
+  imgs.forEach((f,i)=>{
+   const url=project+"/storage/v1/object/public/"+bucket+"/"+encodeURIComponent(f.name).replace(/%2F/g,"/");
+   const fig=document.createElement("figure");
+   const img=document.createElement("img");img.loading="lazy";img.src=url;img.alt=f.name;
+   const cap=document.createElement("figcaption");
+   cap.innerHTML='<span class="num">#'+String(i+1).padStart(2,"0")+'</span>';
+   cap.append(document.createTextNode(f.name));
+   const meta=document.createElement("small");meta.textContent=Math.round((f.metadata?.size||0)/1024)+" KB";cap.append(meta);
+   fig.append(img,cap);grid.append(fig);
+  });
+ }catch(e){statusEl.textContent="Could not load the image list: "+e.message+" Please tell us this exact message so we can use another route.";}
+})();
+</script>
+</body>
+</html>
