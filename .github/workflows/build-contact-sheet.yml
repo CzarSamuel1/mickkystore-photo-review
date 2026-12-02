@@ -1,0 +1,126 @@
+name: Build product photo review contact sheet
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "index.html"
+      - ".github/workflows/build-contact-sheet.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-review-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout photo index
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install image library
+        run: python -m pip install --disable-pip-version-check Pillow
+
+      - name: Download photos and build contact sheet
+        run: |
+          cat > build_review.py <<'PY'
+          import csv, io, json, re, urllib.request, zipfile
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+          from pathlib import Path
+          from PIL import Image, ImageOps, ImageDraw, ImageFont
+
+          html = Path("index.html").read_text(encoding="utf-8")
+          match = re.search(r"const files=(\[.*?\]);", html, re.S)
+          if not match:
+              raise SystemExit("Could not find the 96-photo filename list in index.html")
+          names = json.loads(match.group(1))
+          if len(names) != 96:
+              raise SystemExit(f"Expected 96 filenames, found {len(names)}")
+
+          base = "https://zcwrfianqnjpxhvjfgcc.supabase.co/storage/v1/object/public/whatsapp-media/"
+          out = Path("review-output")
+          originals = out / "originals"
+          originals.mkdir(parents=True, exist_ok=True)
+
+          def fetch(item):
+              i, name = item
+              url = base + urllib.parse.quote(name, safe="")
+              req = urllib.request.Request(url, headers={"User-Agent": "MickkyStorePhotoReview/1.0"})
+              try:
+                  with urllib.request.urlopen(req, timeout=45) as response:
+                      data = response.read()
+                  path = originals / f"{i:03d}.jpg"
+                  path.write_bytes(data)
+                  with Image.open(io.BytesIO(data)) as im:
+                      im.verify()
+                  return (i, name, "downloaded", str(path), None)
+              except Exception as exc:
+                  return (i, name, "failed", None, str(exc))
+
+          import urllib.parse
+          results = [None] * len(names)
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              futures = [pool.submit(fetch, (i, name)) for i, name in enumerate(names, 1)]
+              for future in as_completed(futures):
+                  row = future.result()
+                  results[row[0]-1] = row
+
+          with (out / "download-report.csv").open("w", newline="", encoding="utf-8") as f:
+              writer = csv.writer(f)
+              writer.writerow(["number", "original_filename", "status", "error"])
+              for i, name, status, path, error in results:
+                  writer.writerow([i, name, status, error or ""])
+
+          good = [r for r in results if r[2] == "downloaded"]
+          if not good:
+              raise SystemExit("No photos downloaded successfully. Check Supabase public object access.")
+
+          cols, cell_w, cell_h = 8, 210, 205
+          rows = (len(names) + cols - 1) // cols
+          sheet = Image.new("RGB", (cols * cell_w, rows * cell_h), "white")
+          draw = ImageDraw.Draw(sheet)
+          try:
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 12)
+              bold = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 14)
+          except Exception:
+              font, bold = ImageFont.load_default(), ImageFont.load_default()
+
+          for i, name, status, path, error in results:
+              x, y = ((i-1) % cols) * cell_w, ((i-1) // cols) * cell_h
+              draw.rectangle((x, y, x+cell_w-1, y+cell_h-1), outline="#cccccc")
+              if path:
+                  with Image.open(path) as im:
+                      im = ImageOps.exif_transpose(im).convert("RGB")
+                      im.thumbnail((cell_w-16, 158))
+                      px = x + (cell_w-im.width)//2
+                      py = y + 5 + (158-im.height)//2
+                      sheet.paste(im, (px, py))
+              else:
+                  draw.text((x+12, y+65), "DOWNLOAD FAILED", fill="red", font=bold)
+              draw.text((x+8, y+166), f"{i:02d}  {name[:27]}", fill="#111111", font=bold)
+              draw.text((x+8, y+186), status, fill="#666666", font=font)
+
+          sheet.save(out / "contact-sheet.jpg", quality=88, optimize=True)
+
+          with zipfile.ZipFile(out / "original-photos.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for _, _, status, path, _ in results:
+                  if path:
+                      z.write(path, arcname=Path(path).name)
+
+          print(f"Listed: {len(names)} | Downloaded: {len(good)} | Failed: {len(names)-len(good)}")
+          PY
+          python build_review.py
+
+      - name: Upload review pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: mickkystore-photo-review-pack
+          path: review-output/
+          if-no-files-found: error
+          retention-days: 7
